@@ -1,0 +1,22 @@
+# PowerShell / module packaging artifacts
+*.nupkg
+*.zip
+publish/
+dist/
+out/
+
+# Editor / OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+
+# Local environment
+.env
+.env.*
