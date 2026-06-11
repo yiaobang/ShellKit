@@ -1,0 +1,220 @@
+name: Release and WinGet
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without v, for example 1.0.0'
+        required: true
+        type: string
+      submit_winget:
+        description: 'Submit a WinGet PR'
+        required: true
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  PACKAGE_IDENTIFIER: yiaobang.ShellKit
+
+jobs:
+  release:
+    name: Build installer and publish release
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      installer_url: ${{ steps.publish.outputs.installer_url }}
+      installer_sha256: ${{ steps.hash.outputs.installer_sha256 }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve release version
+        id: version
+        shell: pwsh
+        run: |
+          $inputVersion = '${{ inputs.version }}'
+          if ([string]::IsNullOrWhiteSpace($inputVersion)) {
+            $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          }
+          else {
+            $version = $inputVersion -replace '^v', ''
+          }
+
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Version must use x.y.z format. Actual: $version"
+          }
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=v$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Verify manifest version
+        shell: pwsh
+        run: |
+          $manifest = Import-PowerShellDataFile -Path .\ShellKit.psd1
+          $moduleVersion = [string]$manifest.ModuleVersion
+          $version = '${{ steps.version.outputs.version }}'
+
+          if ($moduleVersion -ne $version) {
+            throw "ShellKit.psd1 version $moduleVersion does not match release version $version."
+          }
+
+      - name: Run ShellKit checks
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Build installer
+        id: installer
+        shell: pwsh
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $env:SHELLKIT_VERSION = $version
+
+          New-Item -ItemType Directory -Path .\dist -Force | Out-Null
+
+          $searchRoots = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6",
+            "$env:ProgramFiles\Inno Setup 6",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6"
+          )
+
+          $iscc = $searchRoots |
+            Where-Object { Test-Path -Path $_ } |
+            ForEach-Object { Get-ChildItem -Path $_ -Filter ISCC.exe -Recurse -ErrorAction SilentlyContinue } |
+            Select-Object -First 1
+
+          if (-not $iscc) {
+            throw 'ISCC.exe was not found after installing Inno Setup.'
+          }
+
+          & $iscc.FullName .\installer\ShellKit.iss
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup failed with exit code $LASTEXITCODE."
+          }
+
+          $installer = Resolve-Path ".\dist\ShellKit-$version-Setup.exe"
+          "installer_path=$installer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Compute installer hash
+        id: hash
+        shell: pwsh
+        run: |
+          $installer = '${{ steps.installer.outputs.installer_path }}'
+          $hash = (Get-FileHash -Path $installer -Algorithm SHA256).Hash
+          "installer_sha256=$hash" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Publish GitHub release
+        id: publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = '${{ steps.version.outputs.version }}'
+          $tag = '${{ steps.version.outputs.tag }}'
+          $installer = '${{ steps.installer.outputs.installer_path }}'
+          $installerName = Split-Path -Path $installer -Leaf
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $installer --clobber
+          }
+          else {
+            gh release create $tag $installer --title "ShellKit $version" --notes "ShellKit $version release." --target $env:GITHUB_SHA
+          }
+
+          if ($LASTEXITCODE -ne 0) {
+            throw "GitHub release publishing failed with exit code $LASTEXITCODE."
+          }
+
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$installerName"
+          "installer_url=$url" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+  winget:
+    name: Generate and submit WinGet manifest
+    runs-on: windows-latest
+    needs: release
+    if: ${{ github.event_name == 'push' || inputs.submit_winget }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install WingetCreate
+        id: wingetcreate
+        shell: pwsh
+        run: |
+          $command = Get-Command wingetcreate -ErrorAction SilentlyContinue
+
+          if (-not $command) {
+            winget install --id Microsoft.WingetCreate -e --source winget --accept-package-agreements --accept-source-agreements --silent
+            if ($LASTEXITCODE -ne 0) {
+              throw "WingetCreate installation failed with exit code $LASTEXITCODE."
+            }
+          }
+
+          $command = Get-Command wingetcreate -ErrorAction SilentlyContinue
+          if ($command) {
+            $wingetCreatePath = $command.Source
+          }
+          else {
+            $searchRoots = @(
+              "$env:LOCALAPPDATA\Microsoft\WinGet\Packages",
+              "$env:ProgramFiles\WindowsApps"
+            )
+
+            $wingetCreatePath = $searchRoots |
+              Where-Object { Test-Path -Path $_ } |
+              ForEach-Object { Get-ChildItem -Path $_ -Filter wingetcreate.exe -Recurse -ErrorAction SilentlyContinue } |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+
+          if (-not $wingetCreatePath) {
+            throw 'wingetcreate.exe was not found after installation.'
+          }
+
+          "path=$wingetCreatePath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Generate WinGet manifest
+        id: manifest
+        shell: pwsh
+        run: |
+          $manifestPath = .\.github\scripts\New-WinGetManifest.ps1 `
+            -PackageVersion '${{ needs.release.outputs.version }}' `
+            -InstallerUrl '${{ needs.release.outputs.installer_url }}' `
+            -InstallerSha256 '${{ needs.release.outputs.installer_sha256 }}' `
+            -OutputRoot .\winget-manifests `
+            -ReleaseDate (Get-Date -Format 'yyyy-MM-dd')
+
+          "manifest_path=$manifestPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Submit WinGet PR
+        shell: pwsh
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINGET_TOKEN)) {
+            throw 'Missing WINGET_TOKEN repository secret. Create a GitHub PAT with public_repo access and save it as Actions secret WINGET_TOKEN.'
+          }
+
+          $manifestPath = '${{ steps.manifest.outputs.manifest_path }}'
+          $version = '${{ needs.release.outputs.version }}'
+          $packageId = '${{ env.PACKAGE_IDENTIFIER }}'
+          $prTitle = "$packageId $version"
+
+          $wingetCreatePath = '${{ steps.wingetcreate.outputs.path }}'
+
+          & $wingetCreatePath submit --prtitle $prTitle --token $env:WINGET_TOKEN --no-open $manifestPath
+          if ($LASTEXITCODE -ne 0) {
+            throw "WingetCreate submit failed with exit code $LASTEXITCODE."
+          }

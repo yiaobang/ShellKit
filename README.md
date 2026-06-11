@@ -158,10 +158,54 @@ sqrt 16
 - 核心命令 smoke tests
 - 函数动词检查
 
+## 发布
+
+仓库已经包含 GitHub Actions：
+
+- `.github/workflows/ci.yml`：推送到 `main` 或创建 PR 时运行 `.\build.ps1`
+- `.github/workflows/release-winget.yml`：推送版本 tag 时生成安装包、创建 GitHub Release、生成 WinGet manifest，并提交到 `microsoft/winget-pkgs`
+
+首次自动提交 WinGet 前，需要在 GitHub 仓库里添加 Actions secret：
+
+```text
+WINGET_TOKEN
+```
+
+这个 token 用于让 WingetCreate 向 `microsoft/winget-pkgs` 创建 PR。公开仓库通常使用带 `public_repo` 权限的 GitHub classic token。
+
+发布新版本：
+
+```powershell
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+Actions 会生成：
+
+```text
+ShellKit-1.0.0-Setup.exe
+```
+
+WinGet 包标识符：
+
+```text
+yiaobang.ShellKit
+```
+
+也可以在 GitHub 的 Actions 页面手动运行 `Release and WinGet` workflow。
+
 ## 文件结构
 
 ```text
 ShellKit/
+├── .github/
+│   ├── scripts/
+│   │   └── New-WinGetManifest.ps1
+│   └── workflows/
+│       ├── ci.yml
+│       └── release-winget.yml
+├── installer/
+│   └── ShellKit.iss
 ├── ShellKit.psd1
 ├── ShellKit.psm1
 ├── calculator.ps1
