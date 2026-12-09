@@ -9,8 +9,9 @@
 
 .DESCRIPTION
     Invoke-Calculator intentionally supports only basic arithmetic:
-    +, -, *, /, %, parentheses, power (^ or **), pi/e constants,
-    implicit multiplication, hex/binary literals, and numeric underscores.
+    +, -, *, /, %, parentheses, power (^ or **), postfix factorial (!),
+    pi/e constants, implicit multiplication, hex/binary literals, and
+    numeric underscores.
 
     Trigonometric, logarithmic, square-root, power, rounding, and combinatorics
     helpers are separate commands with short aliases such as sin, log, sqrt,
@@ -32,304 +33,26 @@ function Format-MathNumber {
     return $rounded
 }
 
-function ConvertFrom-BasicMathExpression {
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Expression
-    )
+function Get-FactorialValue {
+    param([double]$Value)
 
-    $text = $Expression.Trim()
-    $text = $text -replace '（', '('
-    $text = $text -replace '）', ')'
-    $text = $text -replace '×', '*'
-    $text = $text -replace '÷', '/'
-    $text = $text -replace '−', '-'
-    $text = $text -replace '＾', '^'
-    $text = $text -replace '\s+', ''
-
-    if ([string]::IsNullOrWhiteSpace($text)) {
-        throw "表达式不能为空"
+    if ($Value -lt 0 -or $Value -ne [Math]::Floor($Value)) {
+        throw "阶乘只支持非负整数"
     }
 
-    $culture = [System.Globalization.CultureInfo]::InvariantCulture
-    $numberStyle = [System.Globalization.NumberStyles]::Float
-    $tokens = New-Object 'System.Collections.Generic.List[object]'
-    $i = 0
-    $expectOperand = $true
-
-    function Add-ImplicitMultiplyIfNeeded {
-        if (-not $expectOperand) {
-            $tokens.Add([pscustomobject]@{ Type = 'Operator'; Value = '*' }) | Out-Null
-        }
+    if ($Value -gt 170) {
+        throw "阶乘超出范围，n 最大 170"
     }
 
-    while ($i -lt $text.Length) {
-        $ch = [string]$text[$i]
-
-        if ([char]::IsDigit($text[$i]) -or $ch -eq '.') {
-            Add-ImplicitMultiplyIfNeeded
-
-            $remaining = $text.Substring($i)
-            $hexMatch = [regex]::Match($remaining, '^0[xX][0-9a-fA-F_]+')
-            $binaryMatch = [regex]::Match($remaining, '^0[bB][01_]+')
-            $match = [regex]::Match($remaining, '^(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?')
-            if ($hexMatch.Success) {
-                $numberText = $hexMatch.Value
-                $digits = $numberText.Substring(2).Replace('_', '')
-                $number = [Convert]::ToInt64($digits, 16)
-                $tokens.Add([pscustomobject]@{ Type = 'Number'; Value = [double]$number }) | Out-Null
-                $i += $numberText.Length
-                $expectOperand = $false
-                continue
-            }
-
-            if ($binaryMatch.Success) {
-                $numberText = $binaryMatch.Value
-                $digits = $numberText.Substring(2).Replace('_', '')
-                $number = [Convert]::ToInt64($digits, 2)
-                $tokens.Add([pscustomobject]@{ Type = 'Number'; Value = [double]$number }) | Out-Null
-                $i += $numberText.Length
-                $expectOperand = $false
-                continue
-            }
-
-            if (-not $match.Success) {
-                throw "数字格式错误，位置 $i"
-            }
-
-            $numberText = $match.Value
-            $number = [double]::Parse($numberText.Replace('_', ''), $numberStyle, $culture)
-            $tokens.Add([pscustomobject]@{ Type = 'Number'; Value = $number }) | Out-Null
-            $i += $numberText.Length
-            $expectOperand = $false
-            continue
-        }
-
-        if ($ch -eq '(') {
-            Add-ImplicitMultiplyIfNeeded
-            $tokens.Add([pscustomobject]@{ Type = 'LeftParen'; Value = $ch }) | Out-Null
-            $i++
-            $expectOperand = $true
-            continue
-        }
-
-        if ($ch -eq ')') {
-            $tokens.Add([pscustomobject]@{ Type = 'RightParen'; Value = $ch }) | Out-Null
-            $i++
-            $expectOperand = $false
-            continue
-        }
-
-        $operator = $null
-        if ($ch -eq '*' -and ($i + 1) -lt $text.Length -and [string]$text[$i + 1] -eq '*') {
-            $operator = '^'
-            $i += 2
-        }
-        elseif ('+', '-', '*', '/', '%', '^' -contains $ch) {
-            $operator = $ch
-            $i++
-        }
-
-        if ($null -ne $operator) {
-            if ($expectOperand) {
-                if ($operator -eq '+' -or $operator -eq '-') {
-                    $operator = "u$operator"
-                }
-                else {
-                    throw "操作符 '$operator' 前缺少数字或右括号"
-                }
-            }
-
-            $tokens.Add([pscustomobject]@{ Type = 'Operator'; Value = $operator }) | Out-Null
-            $expectOperand = $true
-            continue
-        }
-
-        if ([char]::IsLetter($text[$i])) {
-            $match = [regex]::Match($text.Substring($i), '^[A-Za-z]+')
-            $name = $match.Value.ToLowerInvariant()
-            if ($name -eq 'pi' -or $name -eq 'e') {
-                Add-ImplicitMultiplyIfNeeded
-                $value = if ($name -eq 'pi') { [Math]::PI } else { [Math]::E }
-                $tokens.Add([pscustomobject]@{ Type = 'Number'; Value = $value }) | Out-Null
-                $i += $match.Value.Length
-                $expectOperand = $false
-                continue
-            }
-
-            throw "'==' 只支持基础运算、括号、pi/e、0x/0b 和隐式乘法。sin、cos、tan、log、sqrt 等请作为独立函数调用。"
-        }
-
-        throw "不支持的字符 '$ch'，位置 $i"
+    $result = 1.0
+    for ($i = 2; $i -le [int]$Value; $i++) {
+        $result *= $i
     }
 
-    if ($expectOperand) {
-        throw "表达式不能以操作符结尾"
-    }
-
-    $precedence = @{
-        '+'  = 1
-        '-'  = 1
-        '*'  = 2
-        '/'  = 2
-        '%'  = 2
-        '^'  = 3
-        'u+' = 4
-        'u-' = 4
-    }
-    $rightAssociative = @{
-        '^'  = $true
-        'u+' = $true
-        'u-' = $true
-    }
-    $output = New-Object 'System.Collections.Generic.List[object]'
-    $operators = New-Object 'System.Collections.Generic.Stack[string]'
-
-    foreach ($token in $tokens) {
-        switch ($token.Type) {
-            'Number' {
-                $output.Add($token) | Out-Null
-            }
-            'Operator' {
-                $op = [string]$token.Value
-                while ($operators.Count -gt 0 -and $precedence.ContainsKey($operators.Peek())) {
-                    $top = $operators.Peek()
-                    $isRight = $rightAssociative.ContainsKey($op)
-                    $shouldPop = ((-not $isRight) -and $precedence[$op] -le $precedence[$top]) -or
-                                 ($isRight -and $precedence[$op] -lt $precedence[$top])
-                    if (-not $shouldPop) {
-                        break
-                    }
-                    $output.Add([pscustomobject]@{ Type = 'Operator'; Value = $operators.Pop() }) | Out-Null
-                }
-                $operators.Push($op)
-            }
-            'LeftParen' {
-                $operators.Push('(')
-            }
-            'RightParen' {
-                $foundLeftParen = $false
-                while ($operators.Count -gt 0) {
-                    $top = $operators.Pop()
-                    if ($top -eq '(') {
-                        $foundLeftParen = $true
-                        break
-                    }
-                    $output.Add([pscustomobject]@{ Type = 'Operator'; Value = $top }) | Out-Null
-                }
-
-                if (-not $foundLeftParen) {
-                    throw "括号不匹配"
-                }
-            }
-        }
-    }
-
-    while ($operators.Count -gt 0) {
-        $top = $operators.Pop()
-        if ($top -eq '(') {
-            throw "括号不匹配"
-        }
-        $output.Add([pscustomobject]@{ Type = 'Operator'; Value = $top }) | Out-Null
-    }
-
-    $values = New-Object 'System.Collections.Generic.Stack[double]'
-
-    foreach ($token in $output) {
-        if ($token.Type -eq 'Number') {
-            $values.Push([double]$token.Value)
-            continue
-        }
-
-        $op = [string]$token.Value
-        if ($op -eq 'u+' -or $op -eq 'u-') {
-            if ($values.Count -lt 1) {
-                throw "一元操作符 '$op' 缺少操作数"
-            }
-            $value = $values.Pop()
-            if ($op -eq 'u-') {
-                $value = -$value
-            }
-            $values.Push($value)
-            continue
-        }
-
-        if ($values.Count -lt 2) {
-            throw "操作符 '$op' 缺少操作数"
-        }
-
-        $right = $values.Pop()
-        $left = $values.Pop()
-
-        switch ($op) {
-            '+' { $values.Push($left + $right) }
-            '-' { $values.Push($left - $right) }
-            '*' { $values.Push($left * $right) }
-            '/' {
-                if ($right -eq 0) { throw "不能除以 0" }
-                $values.Push($left / $right)
-            }
-            '%' {
-                if ($right -eq 0) { throw "不能对 0 取模" }
-                $values.Push($left % $right)
-            }
-            '^' { $values.Push([Math]::Pow($left, $right)) }
-        }
-    }
-
-    if ($values.Count -ne 1) {
-        throw "表达式格式错误"
-    }
-
-    return (Format-MathNumber $values.Pop())
+    return $result
 }
 
-function Invoke-Calculator {
-<#
-.SYNOPSIS
-    Basic arithmetic calculator.
 
-.DESCRIPTION
-    Supports numbers, +, -, *, /, %, parentheses, power (^ or **),
-    pi/e constants, implicit multiplication, hex/binary literals, and
-    numeric underscores.
-    It does not evaluate function names. Use separate commands such as sin,
-    cos, tan, log, ln, sqrt, pow, abs, and round for those operations.
-
-.EXAMPLE
-    == 2 + 3 * 4
-
-.EXAMPLE
-    == "(2 + 3) ^ 2"
-
-.EXAMPLE
-    Invoke-Calculator "2 ** 10"
-
-.EXAMPLE
-    == "2pi + 0xff"
-#>
-    [CmdletBinding()]
-    param(
-        [Parameter(ValueFromRemainingArguments = $true, Position = 0)]
-        [string[]]$Expression
-    )
-
-    $source = ($Expression -join ' ').Trim()
-    if ([string]::IsNullOrWhiteSpace($source)) {
-        Write-Host "用法: == ""(2 + 3) ^ 2""" -ForegroundColor Cyan
-        Write-Host "支持: + - * / % 括号 ^/** pi/e 0x/0b 隐式乘法；sin/log/sqrt 请用独立函数。" -ForegroundColor Gray
-        return
-    }
-
-    try {
-        ConvertFrom-BasicMathExpression -Expression $source
-    }
-    catch {
-        Write-Error $_.Exception.Message
-    }
-}
-Set-Alias -Name '==' -Value Invoke-Calculator
 
 function Get-Factorial {
 <#
@@ -350,61 +73,45 @@ function Get-Factorial {
     return $result
 }
 Set-Alias -Name 'factorial' -Value Get-Factorial
+Set-Alias -Name 'f!' -Value Get-Factorial
 
 function Get-Combination {
-<#
-.SYNOPSIS
-    Calculates C(n, r).
-#>
     [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true, Position = 0)]
-        [ValidateRange(0, [int]::MaxValue)]
-        [int]$Total,
+    param([int]$Total, [int]$Choose)
 
-        [Parameter(Mandatory = $true, Position = 1)]
-        [ValidateRange(0, [int]::MaxValue)]
-        [int]$Choose
-    )
-
-    if ($Choose -gt $Total) {
-        throw "Choose 不能大于 Total"
-    }
-
+    if ($Choose -gt $Total) { throw "Choose 不能大于 Total" }
     $k = [Math]::Min($Choose, $Total - $Choose)
-    $result = [bigint]1
-    for ($i = 1; $i -le $k; $i++) {
-        $result = ($result * ($Total - $k + $i)) / $i
+
+    # 打印展开过程
+    if ($k -eq 0) { $proc = "1" } else {
+        $num = ($k..1) | ForEach-Object { $Total - $_ + 1 }
+        $proc = "({0}) / ({1})" -f ($num -join " * "), ((1..$k) -join " * ")
     }
-    return $result
+    Write-Host "C($Total, $Choose) = $proc" -ForegroundColor Cyan
+
+    # 计算
+    $res = [bigint]1
+    for ($i = 1; $i -le $k; $i++) { $res = ($res * ($Total - $k + $i)) / $i }
+    return $res
 }
 Set-Alias -Name 'C' -Value Get-Combination
 
 function Get-Permutation {
-<#
-.SYNOPSIS
-    Calculates P(n, r).
-#>
     [CmdletBinding()]
-    param(
-        [Parameter(Mandatory = $true, Position = 0)]
-        [ValidateRange(0, [int]::MaxValue)]
-        [int]$Total,
+    param([int]$Total, [int]$Choose)
 
-        [Parameter(Mandatory = $true, Position = 1)]
-        [ValidateRange(0, [int]::MaxValue)]
-        [int]$Choose
-    )
+    if ($Choose -gt $Total) { throw "Choose 不能大于 Total" }
 
-    if ($Choose -gt $Total) {
-        throw "Choose 不能大于 Total"
+    # 打印展开过程
+    if ($Choose -eq 0) { $proc = "1" } else {
+        $proc = ((0..($Choose - 1)) | ForEach-Object { $Total - $_ }) -join " * "
     }
+    Write-Host "P($Total, $Choose) = $proc" -ForegroundColor Cyan
 
-    $result = [bigint]1
-    for ($i = 0; $i -lt $Choose; $i++) {
-        $result *= ($Total - $i)
-    }
-    return $result
+    # 计算
+    $res = [bigint]1
+    for ($i = 0; $i -lt $Choose; $i++) { $res *= ($Total - $i) }
+    return $res
 }
 Set-Alias -Name 'P' -Value Get-Permutation
 
@@ -475,6 +182,7 @@ function Get-Power {
     return (Format-MathNumber ([Math]::Pow($Base, $Exponent)))
 }
 Set-Alias -Name 'pow' -Value Get-Power
+Set-Alias -Name '^' -Value Get-Power
 
 function Get-SquareRoot {
 <#
@@ -491,6 +199,61 @@ function Get-SquareRoot {
     return (Format-MathNumber ([Math]::Sqrt($Value)))
 }
 Set-Alias -Name 'sqrt' -Value Get-SquareRoot
+Set-Alias -Name 'sq' -Value Get-SquareRoot
+Set-Alias -Name '√' -Value Get-SquareRoot
+
+function Get-Sum {
+<#
+.SYNOPSIS
+    求和。
+
+.EXAMPLE
+    sum 1 2 3
+
+.EXAMPLE
+    1..100 | sum
+#>
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0, ValueFromRemainingArguments = $true, ValueFromPipeline = $true)]
+        [double[]]$Value
+    )
+
+    begin {
+        $total = 0.0
+        $count = 0
+    }
+
+    process {
+        foreach ($item in $Value) {
+            $total += $item
+            $count++
+        }
+    }
+
+    end {
+        if ($count -eq 0) { return 0 }
+        Format-MathNumber $total
+    }
+}
+Set-Alias -Name 'sum' -Value Get-Sum
+Set-Alias -Name '∑' -Value Get-Sum
+
+function Get-PiConstant {
+<#
+.SYNOPSIS
+    返回圆周率。
+
+.EXAMPLE
+    pi
+#>
+    [CmdletBinding()]
+    param()
+
+    return [Math]::PI
+}
+Set-Alias -Name 'pi' -Value Get-PiConstant
+Set-Alias -Name 'π' -Value Get-PiConstant
 
 function Get-Sine {
 <#
@@ -646,3 +409,272 @@ function Get-RoundedNumber {
     return (Format-MathNumber ([Math]::Round($Value, $Digits)))
 }
 Set-Alias -Name 'round' -Value Get-RoundedNumber
+
+function New-Fraction {
+    param([bigint]$Num, [bigint]$Den = [bigint]1)
+
+    if ($Den -eq 0) { throw "不能除以 0" }
+    if ($Den -lt 0) { $Num = -$Num; $Den = -$Den }
+    if ($Num -eq 0) { return [pscustomobject]@{ Num = [bigint]0; Den = [bigint]1 } }
+
+    $g = [System.Numerics.BigInteger]::GreatestCommonDivisor([System.Numerics.BigInteger]::Abs($Num), $Den)
+    return [pscustomobject]@{ Num = $Num / $g; Den = $Den / $g }
+}
+
+function ConvertTo-FractionFromNumberText {
+    param([string]$Text)
+
+    $clean = $Text.Replace('_', '')
+    if ($clean.StartsWith('.')) { $clean = "0$clean" }
+    if ($clean -notmatch '^\d+(?:\.\d+)?$') { throw "分数模式不支持科学计数法或该数字格式: $Text" }
+    if ($clean.Contains('.')) {
+        $parts = $clean -split '\.'
+        $scale = [System.Numerics.BigInteger]::Pow([bigint]10, $parts[1].Length)
+        $num = [bigint]::Parse($parts[0] + $parts[1])
+        return (New-Fraction $num $scale)
+    }
+    return (New-Fraction ([bigint]::Parse($clean)) ([bigint]1))
+}
+
+function ConvertFrom-BasicMathExpression {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Expression,
+
+        [switch]$Fraction
+    )
+
+    $text = $Expression.Trim()
+    $text = $text -replace '（', '(' -replace '）', ')' -replace '×', '*' -replace '÷', '/' -replace '−', '-' -replace '＾', '^' -replace '\s+', ''
+    if ([string]::IsNullOrWhiteSpace($text)) { throw "表达式不能为空" }
+
+    $culture = [System.Globalization.CultureInfo]::InvariantCulture
+    $numberStyle = [System.Globalization.NumberStyles]::Float
+    $tokens = New-Object 'System.Collections.Generic.List[object]'
+    $i = 0
+    $expectOperand = $true
+
+    function Add-ImplicitMultiplyIfNeeded {
+        if (-not $expectOperand) {
+            $tokens.Add([pscustomobject]@{ Type = 'Operator'; Value = '*' }) | Out-Null
+        }
+    }
+
+    while ($i -lt $text.Length) {
+        $ch = [string]$text[$i]
+
+        if ([char]::IsDigit($text[$i]) -or $ch -eq '.') {
+            Add-ImplicitMultiplyIfNeeded
+            $remaining = $text.Substring($i)
+            $hexMatch = [regex]::Match($remaining, '^0[xX][0-9a-fA-F_]+')
+            $binaryMatch = [regex]::Match($remaining, '^0[bB][01_]+')
+            $match = [regex]::Match($remaining, '^(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][+-]?\d(?:_?\d)*)?')
+
+            if ($hexMatch.Success) {
+                $digits = $hexMatch.Value.Substring(2).Replace('_', '')
+                $n = [Convert]::ToInt64($digits, 16)
+                $val = if ($Fraction) { New-Fraction ([bigint]$n) } else { [double]$n }
+                $tokens.Add([pscustomobject]@{ Type = 'Number'; Value = $val }) | Out-Null
+                $i += $hexMatch.Value.Length; $expectOperand = $false; continue
+            }
+
+            if ($binaryMatch.Success) {
+                $digits = $binaryMatch.Value.Substring(2).Replace('_', '')
+                $n = [Convert]::ToInt64($digits, 2)
+                $val = if ($Fraction) { New-Fraction ([bigint]$n) } else { [double]$n }
+                $tokens.Add([pscustomobject]@{ Type = 'Number'; Value = $val }) | Out-Null
+                $i += $binaryMatch.Value.Length; $expectOperand = $false; continue
+            }
+
+            if (-not $match.Success) { throw "数字格式错误，位置 $i" }
+            $numberText = $match.Value
+            $val = if ($Fraction) {
+                ConvertTo-FractionFromNumberText $numberText
+            } else {
+                [double]::Parse($numberText.Replace('_', ''), $numberStyle, $culture)
+            }
+            $tokens.Add([pscustomobject]@{ Type = 'Number'; Value = $val }) | Out-Null
+            $i += $numberText.Length; $expectOperand = $false; continue
+        }
+
+        if ($ch -eq '(') {
+            Add-ImplicitMultiplyIfNeeded
+            $tokens.Add([pscustomobject]@{ Type = 'LeftParen'; Value = $ch }) | Out-Null
+            $i++; $expectOperand = $true; continue
+        }
+
+        if ($ch -eq ')') {
+            $tokens.Add([pscustomobject]@{ Type = 'RightParen'; Value = $ch }) | Out-Null
+            $i++; $expectOperand = $false; continue
+        }
+
+        if ($ch -eq '!') {
+            if ($expectOperand) { throw "操作符 '!' 前缺少数字或右括号" }
+            $tokens.Add([pscustomobject]@{ Type = 'Operator'; Value = '!' }) | Out-Null
+            $i++; continue
+        }
+
+        $operator = $null
+        if ($ch -eq '*' -and ($i + 1) -lt $text.Length -and [string]$text[$i + 1] -eq '*') {
+            $operator = '^'; $i += 2
+        } elseif ('+', '-', '*', '/', '%', '^' -contains $ch) {
+            $operator = $ch; $i++
+        }
+
+        if ($null -ne $operator) {
+            if ($expectOperand) {
+                if ($operator -eq '+' -or $operator -eq '-') { $operator = "u$operator" }
+                else { throw "操作符 '$operator' 前缺少数字或右括号" }
+            }
+            $tokens.Add([pscustomobject]@{ Type = 'Operator'; Value = $operator }) | Out-Null
+            $expectOperand = $true; continue
+        }
+
+        if ([char]::IsLetter($text[$i])) {
+            $match = [regex]::Match($text.Substring($i), '^[A-Za-z]+')
+            $name = $match.Value.ToLowerInvariant()
+            if ($name -eq 'pi' -or $name -eq 'e') {
+                if ($Fraction) { throw "分数模式不支持无理数 $name" }
+                Add-ImplicitMultiplyIfNeeded
+                $value = if ($name -eq 'pi') { [Math]::PI } else { [Math]::E }
+                $tokens.Add([pscustomobject]@{ Type = 'Number'; Value = $value }) | Out-Null
+                $i += $match.Value.Length; $expectOperand = $false; continue
+            }
+            throw "'==' 只支持基础运算、括号、pi/e、0x/0b 和隐式乘法。sin、cos、tan、log、sqrt 等请作为独立函数调用。"
+        }
+
+        throw "不支持的字符 '$ch'，位置 $i"
+    }
+
+    if ($expectOperand) { throw "表达式不能以操作符结尾" }
+
+    $precedence = @{ '+' = 1; '-' = 1; '*' = 2; '/' = 2; '%' = 2; '^' = 3; 'u+' = 4; 'u-' = 4; '!' = 5 }
+    $rightAssociative = @{ '^' = $true; 'u+' = $true; 'u-' = $true }
+    $output = New-Object 'System.Collections.Generic.List[object]'
+    $operators = New-Object 'System.Collections.Generic.Stack[string]'
+
+    foreach ($token in $tokens) {
+        switch ($token.Type) {
+            'Number' { $output.Add($token) | Out-Null }
+            'Operator' {
+                $op = [string]$token.Value
+                while ($operators.Count -gt 0 -and $precedence.ContainsKey($operators.Peek())) {
+                    $top = $operators.Peek()
+                    $isRight = $rightAssociative.ContainsKey($op)
+                    if (((-not $isRight) -and $precedence[$op] -le $precedence[$top]) -or
+                        ($isRight -and $precedence[$op] -lt $precedence[$top])) {
+                        $output.Add([pscustomobject]@{ Type = 'Operator'; Value = $operators.Pop() }) | Out-Null
+                    } else { break }
+                }
+                $operators.Push($op)
+            }
+            'LeftParen' { $operators.Push('(') }
+            'RightParen' {
+                $foundLeftParen = $false
+                while ($operators.Count -gt 0) {
+                    $top = $operators.Pop()
+                    if ($top -eq '(') { $foundLeftParen = $true; break }
+                    $output.Add([pscustomobject]@{ Type = 'Operator'; Value = $top }) | Out-Null
+                }
+                if (-not $foundLeftParen) { throw "括号不匹配" }
+            }
+        }
+    }
+
+    while ($operators.Count -gt 0) {
+        $top = $operators.Pop()
+        if ($top -eq '(') { throw "括号不匹配" }
+        $output.Add([pscustomobject]@{ Type = 'Operator'; Value = $top }) | Out-Null
+    }
+
+    if ($Fraction) {
+        $vals = New-Object 'System.Collections.Generic.Stack[object]'
+        foreach ($token in $output) {
+            if ($token.Type -eq 'Number') { $vals.Push($token.Value); continue }
+            $op = [string]$token.Value
+            if ($op -in @('u+', 'u-')) {
+                $v = $vals.Pop()
+                $vals.Push($(if ($op -eq 'u-') { New-Fraction (-$v.Num) $v.Den } else { $v }))
+                continue
+            }
+            if ($op -eq '!') {
+                $v = $vals.Pop()
+                if ($v.Den -ne 1 -or $v.Num -lt 0) { throw "阶乘只支持非负整数" }
+                $vals.Push((New-Fraction (Get-Factorial ([int]$v.Num))))
+                continue
+            }
+            $r = $vals.Pop(); $l = $vals.Pop()
+            switch ($op) {
+                '+' { $vals.Push((New-Fraction ($l.Num * $r.Den + $r.Num * $l.Den) ($l.Den * $r.Den))) }
+                '-' { $vals.Push((New-Fraction ($l.Num * $r.Den - $r.Num * $l.Den) ($l.Den * $r.Den))) }
+                '*' { $vals.Push((New-Fraction ($l.Num * $r.Num) ($l.Den * $r.Den))) }
+                '/' { $vals.Push((New-Fraction ($l.Num * $r.Den) ($l.Den * $r.Num))) }
+                '%' {
+                    if ($r.Num -eq 0) { throw "不能对 0 取模" }
+                    $q = [System.Numerics.BigInteger]::Divide($l.Num * $r.Den, $l.Den * $r.Num)
+                    $vals.Push((New-Fraction ($l.Num * $r.Den - $q * $r.Num * $l.Den) ($l.Den * $r.Den)))
+                }
+                '^' {
+                    if ($r.Den -ne 1) { throw "分数幂运算仅支持整数指数" }
+                    $exp = [int]$r.Num
+                    if ($exp -lt 0) {
+                        $absExp = -$exp
+                        $vals.Push((New-Fraction ([System.Numerics.BigInteger]::Pow($l.Den, $absExp)) ([System.Numerics.BigInteger]::Pow($l.Num, $absExp))))
+                    } else {
+                        $vals.Push((New-Fraction ([System.Numerics.BigInteger]::Pow($l.Num, $exp)) ([System.Numerics.BigInteger]::Pow($l.Den, $exp))))
+                    }
+                }
+            }
+        }
+        $res = $vals.Pop()
+        return $(if ($res.Den -eq 1) { "$($res.Num)" } else { "$($res.Num)/$($res.Den)" })
+    }
+
+    $values = New-Object 'System.Collections.Generic.Stack[double]'
+    foreach ($token in $output) {
+        if ($token.Type -eq 'Number') { $values.Push([double]$token.Value); continue }
+        $op = [string]$token.Value
+        if ($op -in @('u+', 'u-')) {
+            $value = $values.Pop()
+            if ($op -eq 'u-') { $value = -$value }
+            $values.Push($value); continue
+        }
+        if ($op -eq '!') {
+            $values.Push((Get-FactorialValue ($values.Pop()))); continue
+        }
+        $right = $values.Pop(); $left = $values.Pop()
+        switch ($op) {
+            '+' { $values.Push($left + $right) }
+            '-' { $values.Push($left - $right) }
+            '*' { $values.Push($left * $right) }
+            '/' { if ($right -eq 0) { throw "不能除以 0" }; $values.Push($left / $right) }
+            '%' { if ($right -eq 0) { throw "不能对 0 取模" }; $values.Push($left % $right) }
+            '^' { $values.Push([Math]::Pow($left, $right)) }
+        }
+    }
+
+    if ($values.Count -ne 1) { throw "表达式格式错误" }
+    return (Format-MathNumber $values.Pop())
+}
+
+function Invoke-Calculator {
+    [CmdletBinding()]
+    param(
+        [Parameter(ValueFromRemainingArguments = $true, Position = 0)]
+        [string[]]$Expression,
+
+        [Alias('f')]
+        [switch]$Fraction
+    )
+
+    $source = ($Expression -join ' ').Trim()
+    if ([string]::IsNullOrWhiteSpace($source)) {
+        Write-Host '用法: == "(2 + 3) ^ 2"    加 -f 输出精确分数: == 1/3 + 1/6 -f' -ForegroundColor Cyan
+        Write-Host '支持: + - * / % 括号 ^/** !阶乘 pi/e 0x/0b 隐式乘法；sin/log/sqrt 请用独立函数。' -ForegroundColor Gray
+        return
+    }
+
+    ConvertFrom-BasicMathExpression -Expression $source -Fraction:$Fraction
+}
+Set-Alias -Name '==' -Value Invoke-Calculator
